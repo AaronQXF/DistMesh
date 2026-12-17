@@ -1,57 +1,33 @@
 function d = dsegment(p, pv)
-%DSEGMENT  Compute distance from points p to the line segments in pv.
-%   D = DSEGMENT(P, PV)
-
+%DSEGMENT  Vectorized point-to-polyline distance (DistMesh Mod V1.0).
+%   D = DSEGMENT(P, PV) has the same interface as the upstream v1.2 routine.
 %   Copyright (C) 2004-2026 Per-Olof Persson. MIT Licensed.
-    
+%
+%   Unlike the scalar double loop in the original, all points are processed
+%   together for each segment through implicit expansion. The output is an
+%   np-by-(nvs-1) matrix, exactly as in the original implementation.
+
+    ns = size(pv, 1) - 1;
     np = size(p, 1);
-    nvs = size(pv, 1);
-    d = zeros(np, nvs - 1); 
-
-    % "C-style" coding (no array operations) for maximum JIT performance
-    
-    % Loop over segments
-    for iv = 1:nvs - 1
-        pv_x = pv(iv, 1);
-        pv_y = pv(iv, 2);
-        pv_next_x = pv(iv+1, 1);
-        pv_next_y = pv(iv+1, 2);
-
-        % Vector from segment start to end
-        vx = pv_next_x - pv_x;
-        vy = pv_next_y - pv_y;
-        c2 = vx*vx + vy*vy;
-        if c2 > 0
-            inv_c2 = 1 / c2;
-        else
-            inv_c2 = 0; 
-        end
-        
-        % Loop over points
-        for ip = 1:np
-            px = p(ip, 1);
-            py = p(ip, 2);
-
-            % Vector from segment start to point
-            wx = px - pv_x;
-            wy = py - pv_y;
-            c1 = vx*wx + vy*wy;
-
-            % Projection factor t
-            t = c1 * inv_c2;
-            
-            % Clamp t between 0 and 1 (Branchless logic)
-            t = max(0, min(1, t));
-            
-            % Calculate closest point on segment
-            closest_x = pv_x + t * vx;
-            closest_y = pv_y + t * vy;
-            
-            % Distance
-            dpx = px - closest_x;
-            dpy = py - closest_y;
-            d(ip, iv) = sqrt(dpx*dpx + dpy*dpy);
-        end
+    if ns <= 0 || np <= 0
+        d = zeros(np, max(ns, 0));
+        return;
     end
 
+    ax = pv(1:ns, 1).';
+    ay = pv(1:ns, 2).';
+    vx = (pv(2:end, 1) - pv(1:ns, 1)).';
+    vy = (pv(2:end, 2) - pv(1:ns, 2)).';
+    c2 = vx.^2 + vy.^2;
+    invc2 = zeros(1, ns);
+    ok = c2 > 0;
+    invc2(ok) = 1 ./ c2(ok);
+
+    dx = p(:, 1) - ax;
+    dy = p(:, 2) - ay;
+    t = (dx .* vx + dy .* vy) .* invc2;
+    t = min(max(t, 0), 1);
+    qx = dx - t .* vx;
+    qy = dy - t .* vy;
+    d = sqrt(qx.^2 + qy.^2);
 end

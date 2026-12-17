@@ -119,11 +119,21 @@ Compute signed distance function for set intersection of two regions described b
 
 ```matlab
 [p,t] = distmesh2d(fd,fh,h0,bbox,pfix,fparams)
+[p,t,stats] = distmesh2d(fd,fh,h0,bbox,pfix,fparams)
 
 ```
 
 **Description:**
-2-D Mesh Generator. See other documentation for details on usage.
+2-D Mesh Generator. DistMesh Mod V1.0 keeps the upstream input signature and two-output
+convention. Pass extra distance/size-function parameters through `fparams` (which may be
+omitted). The optional third output `stats` is a Mod V1.0 extension containing
+`iterations`, `retriangulations`, `densityRemovals`, `finalNodes` and `finalTriangles`.
+
+> **Mod V1.0 comments:** CPU-only and headless. The solver does not create or update figures;
+> call `simpplot(p,t)` after it returns if a plot is needed. The optimized 2-D path uses native
+> `delaunay(p)`, with fast paths for a directly passed `@huniform` or `@dpoly` with numeric polygon
+> vertices. Mesh counts and positions may differ slightly from upstream. See
+> [the manual](README.zh-CN.md) for details and limits.
 
 ## distmeshnd
 
@@ -177,6 +187,26 @@ Compute signed distance function by interpolation of the values `dd` on the Cart
 
 > **Comments:** `xx,yy,zz` can be created with `ndgrid`.
 
+## dmPolyDist
+
+**Syntax:**
+
+```matlab
+[d,gx,gy,analytic,smoothGrad] = dmPolyDist(p,pv,needGrad)
+
+```
+
+**Description:**
+Cached vectorized signed distance and analytic gradient for a polygon with vertices `pv`.
+`needGrad` defaults to `false`.
+
+> **Mod V1.0 comments:** New internal helper used by `distmesh2d` and `dpoly`; it is not intended
+> as a stable public API. Closed convex polygons use cached half-plane and segment calculations.
+> If polygon metadata is recognized as convex, `analytic` is true and `smoothGrad` marks queries
+> whose nearest point is in a segment interior. Otherwise the distance uses vectorized `dsegment`
+> plus `inpolygon`; with `needGrad=true`, `gx` and `gy` are empty for that fallback. See `dpoly`
+> for the public distance interface.
+
 ## dpoly
 
 **Syntax:**
@@ -189,7 +219,11 @@ d = dpoly(p,pv)
 **Description:**
 Compute signed distance function for polygon with vertices `pv`.
 
-> **Comments:** Uses `dsegment` and `inpolygon`. It is usually good to provide `pv` as fix points to `distmesh2d`.
+> **Mod V1.0 comments:** The upstream interface and sign convention are unchanged. Internal
+> `dmPolyDist` provides a cached convex-polygon path; non-convex or degenerate polygons fall back
+> to vectorized `dsegment` and `inpolygon`. Pass `@dpoly` directly with a numeric vertex list as
+> the first extra parameter to `distmesh2d` to enable the polygon fast path. It is usually good to
+> provide `pv` as fixed points to `distmesh2d`.
 
 ## drectangle
 
@@ -231,7 +265,10 @@ ds = dsegment(p,pv)
 **Description:**
 Compute distance from points `p` to the line segments in `pv`.
 
-> **Comments:** C++ code, used by `dpoly`.
+> **Mod V1.0 comments:** Pure MATLAB implementation using vectorized implicit expansion instead
+> of the upstream scalar nested loop. For `NP` points and `NV` polyline vertices, the result is
+> `NP`-by-`(NV-1)`; zero-length segments and empty inputs are handled. The interface and output
+> layout are unchanged. Used by `dmPolyDist` and `dpoly`.
 
 ## dsphere
 

@@ -1,5 +1,10 @@
-function [p,t]=distmesh2d(fd,fh,h0,bbox,pfix,varargin)
-%DISTMESH2D 2-D Mesh Generator using Distance Functions.
+function [p,t,stats]=distmesh2d(fd,fh,h0,bbox,pfix,varargin)
+%DISTMESH2D 2-D Mesh Generator using Distance Functions (DistMesh Mod V1.0).
+%   DistMesh Mod V1.0 is a CPU-only, headless optimization of upstream
+%   DistMesh v1.2 (2026-12-17). Calling conventions are unchanged. The solver
+%   does not create or update figures; use SIMPPLOT after it returns for a plot.
+%   See README.md and docs/README.zh-CN.md for the manual, optimizations and
+%   limitations. The optional third output STATS reports convergence diagnostics.
 %   [P,T]=DISTMESH2D(FD,FH,H0,BBOX,PFIX,FPARAMS)
 %
 %      P:         Node positions (Nx2)
@@ -57,6 +62,8 @@ function [p,t]=distmesh2d(fd,fh,h0,bbox,pfix,varargin)
 
 dptol=.001; ttol=.1; Fscale=1.2; deltat=.2; geps=.001*h0; deps=sqrt(eps)*h0;
 densityctrlfreq=30;
+isPoly = isequal(fd,@dpoly) && ~isempty(varargin) && isnumeric(varargin{1});
+isUniform = isequal(fh,@huniform);
 
 % 1. Create initial distribution in bounding box (equilateral triangles)
 [x,y]=meshgrid(bbox(1,1):h0:bbox(2,1),bbox(1,2):h0*sqrt(3)/2:bbox(2,2));
@@ -73,34 +80,47 @@ p=[pfix; p];                                         % Prepend fix points
 N=size(p,1);                                         % Number of points N
 
 count=0;
+nretri=0;
+ndensity=0;
 pold=inf;                                            % For first iteration
-clf,view(2),axis equal,axis off
 while 1
   count=count+1;
   % 3. Retriangulation by the Delaunay algorithm
   if max(sqrt(sum((p-pold).^2,2))/h0)>ttol           % Any large movement?
     pold=p;                                          % Save current positions
-    t=delaunayn(p);                                  % List of triangles
+    nretri=nretri+1;
+    % R2023b built-in 2-D Delaunay is substantially lighter than the
+    % generic qhull wrapper delaunayn for these small point sets.
+    t=delaunay(p);                                   % List of triangles
     pmid=(p(t(:,1),:)+p(t(:,2),:)+p(t(:,3),:))/3;    % Compute centroids
-    t=t(feval(fd,pmid,varargin{:})<-geps,:);         % Keep interior triangles
+    if isPoly
+      t=t(dmPolyDist(pmid,varargin{1},false)<-geps,:); % Cached convex distance
+    else
+      t=t(feval(fd,pmid,varargin{:})<-geps,:);       % Keep interior triangles
+    end
     % 4. Describe each bar by a unique pair of nodes
     bars=[t(:,[1,2]);t(:,[1,3]);t(:,[2,3])];         % Interior bars duplicated
     bars=unique(sort(bars,2),'rows');                % Bars as node pairs
-    % 5. Graphical output of the current mesh
-    cla,patch('vertices',p,'faces',t,'edgecol','k','facecol',[.8,.9,1]);
-    drawnow
+    % 5. Original interactive graphical output removed for headless use.
   end
 
   % 6. Move mesh points based on bar lengths L and forces F
   barvec=p(bars(:,1),:)-p(bars(:,2),:);              % List of bar vectors
   L=sqrt(sum(barvec.^2,2));                          % L = Bar lengths
-  hbars=feval(fh,(p(bars(:,1),:)+p(bars(:,2),:))/2,varargin{:});
-  L0=hbars*Fscale*sqrt(sum(L.^2)/sum(hbars.^2));     % L0 = Desired lengths
+  if isUniform
+    % huniform returns ones(m,1): avoid the m-by-1 temporary and feval.
+    L0u=Fscale*sqrt(sum(L.^2)/numel(L));
+    L0=L0u;
+  else
+    hbars=feval(fh,(p(bars(:,1),:)+p(bars(:,2),:))/2,varargin{:});
+    L0=hbars*Fscale*sqrt(sum(L.^2)/sum(hbars.^2));   % L0 = Desired lengths
+  end
   
   % Density control - remove points that are too close
   if mod(count,densityctrlfreq)==0 & any(L0>2*L)
       p(setdiff(reshape(bars(L0>2*L,:),[],1),1:nfix),:)=[];
       N=size(p,1); pold=inf;
+      ndensity=ndensity+1;
       continue;
   end
   
@@ -111,16 +131,46 @@ while 1
   p=p+deltat*Ftot;                                   % Update node positions
 
   % 7. Bring outside points back to the boundary
-  d=feval(fd,p,varargin{:}); ix=d>0;                 % Find points outside (d>0)
-  dgradx=(feval(fd,[p(ix,1)+deps,p(ix,2)],varargin{:})-d(ix))/deps; % Numerical
-  dgrady=(feval(fd,[p(ix,1),p(ix,2)+deps],varargin{:})-d(ix))/deps; %    gradient
-  dgrad2=dgradx.^2+dgrady.^2;
-  p(ix,:)=p(ix,:)-[d(ix).*dgradx./dgrad2,d(ix).*dgrady./dgrad2];    % Project
+  if isPoly
+    [d,gx,gy,analyticGradient,smoothGrad]=dmPolyDist(p,varargin{1},true);
+    ix=d>0;                                          % Points outside (d>0)
+    if analyticGradient
+      ixa=ix & smoothGrad;
+      ixn=ix & ~smoothGrad;
+    else
+      ixa=false(size(ix));
+      ixn=ix;
+    end
+    if any(ixa)
+      % Edge-interior projections: use the exact signed-distance gradient.
+      dgrad2=gx(ixa).^2+gy(ixa).^2;
+      p(ixa,:)=p(ixa,:)-[d(ixa).*gx(ixa)./dgrad2,d(ixa).*gy(ixa)./dgrad2];
+    end
+    if any(ixn)
+      % Clamped corner projections and non-convex polygons keep the
+      % upstream one-sided finite-difference gradient to avoid collapsing
+      % distinct corner-bound points onto the same vertex.
+      dgradx=(feval(fd,[p(ixn,1)+deps,p(ixn,2)],varargin{:})-d(ixn))/deps;
+      dgrady=(feval(fd,[p(ixn,1),p(ixn,2)+deps],varargin{:})-d(ixn))/deps;
+      dgrad2=dgradx.^2+dgrady.^2;
+      p(ixn,:)=p(ixn,:)-[d(ixn).*dgradx./dgrad2,d(ixn).*dgrady./dgrad2];
+    end
+  else
+    d=feval(fd,p,varargin{:}); ix=d>0;               % Find points outside (d>0)
+    dgradx=(feval(fd,[p(ix,1)+deps,p(ix,2)],varargin{:})-d(ix))/deps; % Numerical
+    dgrady=(feval(fd,[p(ix,1),p(ix,2)+deps],varargin{:})-d(ix))/deps; %    gradient
+    dgrad2=dgradx.^2+dgrady.^2;
+    p(ix,:)=p(ix,:)-[d(ix).*dgradx./dgrad2,d(ix).*dgrady./dgrad2];    % Project
+  end
 
   % 8. Termination criterion: All interior nodes move less than dptol (scaled)
   if max(sqrt(sum(deltat*Ftot(d<-geps,:).^2,2))/h0)<dptol, break; end
 end
 
-% Clean up and plot final mesh
+% Clean up final mesh (caller is responsible for any visualization).
 [p,t]=fixmesh(p,t);
-simpplot(p,t)
+if nargout>=3
+  stats=struct('iterations',count,'retriangulations',nretri, ...
+      'densityRemovals',ndensity,'finalNodes',size(p,1), ...
+      'finalTriangles',size(t,1));
+end

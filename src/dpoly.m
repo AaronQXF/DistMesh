@@ -1,11 +1,10 @@
-function d=dpoly(p,pv)
-
+function d = dpoly(p, pv)
+%DPOLY  Signed distance to a polygon (DistMesh Mod V1.0).
 %   Copyright (C) 2004-2026 Per-Olof Persson. MIT Licensed.
-
-np=size(p,1);
-nvs=size(pv,1)-1;
-
-ds=dsegment(p,pv);
-d=min(ds,[],2);
-
-d=(-1).^(inpolygon(p(:,1),p(:,2),pv(:,1),pv(:,2))).*d;
+%
+%   D = DPOLY(P,PV) has the same interface as the upstream v1.2 routine.
+%   Drop-in replacement with the upstream geometry convention. The actual
+%   cached vectorized implementation is dmPolyDist; distmesh2d also calls
+%   that engine directly for analytic boundary projection on convex cells.
+    d = dmPolyDist(p, pv, false);
+end
